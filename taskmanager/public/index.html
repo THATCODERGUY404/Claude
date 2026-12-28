@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12161d" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-title" content="Daybreak">
+<title>Daybreak</title>
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="app.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-pane="tasks">
+<header>
+  <h1><img src="icon.svg" alt="" width="26" height="26">Daybreak</h1>
+  <form id="capture">
+    <input id="capture-text" autocomplete="off" enterkeyhint="send" maxlength="5000" aria-label="Add or change tasks"
+      placeholder="Add a task, or ask: “move the report to tomorrow at 10”">
+    <button class="primary">Add</button>
+  </form>
+  <button id="sync" class="quiet"></button>
+  <button id="open-settings" class="quiet">Settings</button>
+</header>
+<main>
+  <nav id="views" aria-label="Views"></nav>
+  <section id="tasks" aria-label="Tasks"></section>
+  <section id="day" aria-label="Day">
+    <div class="day-head">
+      <h2 id="day-title"></h2>
+      <button id="prev" class="quiet" aria-label="Previous day">‹</button>
+      <button id="today" class="quiet">Today</button>
+      <button id="next" class="quiet" aria-label="Next day">›</button>
+      <button id="plan" class="primary">Plan this day</button>
+    </div>
+    <div id="proposal" hidden></div>
+    <div id="allday"></div>
+    <div id="scroll"><div id="grid"></div></div>
+  </section>
+</main>
+<div id="panes" role="group" aria-label="Show">
+  <button data-pane="tasks">Tasks</button><button data-pane="day">Calendar</button>
+</div>
+<div id="toast" role="status" hidden></div>
+<dialog id="editor"></dialog>
+<dialog id="settings"></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>

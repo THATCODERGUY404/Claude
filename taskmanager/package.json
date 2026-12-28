@@ -1,0 +1,21 @@
+{
+  "name": "daybreak",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AI task manager with two-way Apple Calendar sync",
+  "engines": {
+    "node": ">=22.9"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "chrono-node": "^2.10.3",
+    "ical.js": "^2.2.1",
+    "tsdav": "^2.5.3",
+    "zod": "^4.6.7"
+  }
+}
