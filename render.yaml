@@ -1,0 +1,23 @@
+# Cloud hosting for Daybreak (taskmanager/). Setup steps: taskmanager/README.md
+services:
+  - type: web
+    name: daybreak
+    runtime: node
+    plan: starter # the free plan has no disk, so tasks would be lost on every restart
+    rootDir: taskmanager
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+    healthCheckPath: /healthz
+    disk:
+      name: daybreak-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /var/data/daybreak
+      - key: NODE_VERSION
+        value: "22"
+      - key: APP_PASSWORD # you're asked for this during setup
+        sync: false

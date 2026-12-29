@@ -1,6 +1,6 @@
 const $ = (s) => document.querySelector(s);
 const HOUR = 56, MIN = 60000;
-let state = null, view = 'today', day = startOfDay(new Date()), proposal = null, dragging = false, stale = false;
+let server = null, state = null, view = 'today', day = startOfDay(new Date()), proposal = null, dragging = false, stale = false;
 
 /** Builds an element; text always goes in as text, never as HTML. */
 function h(tag, props = {}, ...kids) {
@@ -31,26 +31,89 @@ function dayName(s) {
   return fromYmd(s).toLocaleDateString([], n > 0 && n < 7 ? { weekday: 'long' } : { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
+// ---- this device's copy: what was last seen, and changes still waiting to be sent
+const saved = {
+  read(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } },
+  write(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage full or off */ } },
+};
+let outbox = saved.read('outbox') ?? [];
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => pad(b.toString(16))).join('');
+
 // ---- server
-async function api(method, path, body) {
-  let res;
+class Offline extends Error {}
+let online = true;
+function setOnline(value) {
+  online = value;
+  const n = outbox.length;
+  $('#offline').hidden = online && !n;
+  $('#offline').textContent = `${online ? 'Sending' : "You're offline."}${n ? ` ${n} change${n > 1 ? 's' : ''}${online ? '…' : ' will be sent when you reconnect.'}` : ' Showing your last saved tasks.'}`;
+}
+async function api(method, path, body, id = newId()) {
+  let res, data;
   try {
-    res = await fetch(path, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
-  } catch { throw new Error("Can't reach Daybreak. Is it still running?"); }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error ?? 'Something went wrong.');
+    res = await fetch(path, { method, headers: { 'content-type': 'application/json', ...(method !== 'GET' && { 'x-request-id': id }) }, body: body && JSON.stringify(body) });
+    data = await res.json(); // the host answers with a web page, not JSON, while the app restarts
+  } catch { setOnline(false); throw new Offline("Can't reach Daybreak. Check your connection."); }
+  setOnline(true);
+  if (res.status === 401 && path !== '/api/login') openLogin();
+  if (!res.ok) throw Object.assign(new Error(data.error ?? 'Something went wrong.'), { status: res.status });
   return data;
 }
+/** Sends a change, or keeps it for later when there's no connection. Returns null if it was kept. */
+async function send(method, path, body) {
+  const item = { id: newId(), method, path, body };
+  if (!outbox.length) {
+    try { return await api(method, path, body, item.id); } catch (e) { if (!(e instanceof Offline)) throw e; }
+  }
+  outbox.push(item);
+  saved.write('outbox', outbox);
+  setOnline(online);
+  if (state) render();
+  if (online) flush();
+  return null;
+}
+let flushing = false;
+async function flush() {
+  if (flushing || !outbox.length) return;
+  flushing = true;
+  try {
+    while (outbox.length) {
+      const item = outbox[0];
+      try { await api(item.method, item.path, item.body, item.id); } catch (e) {
+        if (e instanceof Offline || e.status === 401 || e.status >= 500) return;
+        toast(`A change made offline couldn't be saved: ${e.message}`);
+      }
+      outbox = outbox.filter((x) => x !== item);
+      saved.write('outbox', outbox);
+      setOnline(online);
+    }
+    await refresh(true);
+  } catch { /* the next poll tries again */ } finally { flushing = false; }
+}
+/** The server's tasks with waiting changes laid on top. */
+function withOutbox(tasks) {
+  let out = tasks;
+  for (const { id, method, path, body } of outbox) {
+    const target = path.split('/')[3];
+    if (path === '/api/capture') out = [...out, { id, title: body.text, notes: '', priority: 0, estimate: null, due: today(), start: null, done: false, list: '', subtasks: [], waiting: true }];
+    else if (method === 'PATCH') out = out.map((t) => (t.id === target ? { ...t, ...body, ...(body.done && { doneAt: new Date().toISOString() }) } : t));
+    else if (method === 'DELETE') out = out.filter((t) => t.id !== target);
+  }
+  return out;
+}
+
 async function refresh(force) {
-  const next = await api('GET', `/api/state${state && !force ? `?v=${state.version}` : ''}`);
+  const next = await api('GET', `/api/state${server && !force ? `?v=${server.version}` : ''}`);
   if (next.unchanged) return;
-  state = next;
+  server = next;
+  saved.write('state', next);
   if (dragging) stale = true; else render();
 }
 /** Makes a change, redraws, and offers to undo it. */
 async function act(method, path, body, message) {
   try {
-    const r = await api(method, path, body);
+    const r = await (method === 'PATCH' || method === 'DELETE' ? send : api)(method, path, body);
+    if (!r) return toast('Saved on this device for now.');
     await refresh();
     if (message) toast(message, { undo: r.undo });
     return r;
@@ -89,6 +152,7 @@ const viewOf = (key) => VIEWS[key] ?? [key.slice(5), (t) => !t.done && t.list ==
 const order = (a, b) => (dateOf(a) ?? '9').localeCompare(dateOf(b) ?? '9') || (a.start ?? '9').localeCompare(b.start ?? '9') || b.priority - a.priority;
 
 function render() {
+  state = { ...server, tasks: withOutbox(server.tasks) };
   const lists = [...new Set(state.tasks.filter((t) => !t.done && t.list).map((t) => t.list))].sort();
   if (view.startsWith('list:') && !lists.includes(view.slice(5))) view = 'today';
   const button = (key) => {
@@ -127,7 +191,7 @@ function emptyState() {
 }
 function taskRow(t) {
   const steps = t.subtasks.length;
-  const meta = [
+  const meta = t.waiting ? [h('span', {}, 'Waiting to send')] : [
     t.start && h('span', { className: isLate(t) && !(t.due < today()) ? 'late' : '' }, `${dayName(ymd(new Date(t.start)))} ${clock(t.start)}`),
     t.due && h('span', { className: !t.done && t.due < today() ? 'late' : '' }, `Due ${dayName(t.due).replace(/^(To|Yes)/, (m) => m.toLowerCase())}`),
     t.estimate && h('span', {}, length(t.estimate)),
@@ -135,11 +199,11 @@ function taskRow(t) {
     t.list && !view.startsWith('list:') && h('span', {}, t.list),
   ].filter(Boolean);
   return h('div', {
-    className: `task${t.done ? ' done' : ''}`, draggable: String(!t.done),
+    className: `task${t.done ? ' done' : ''}${t.waiting ? ' waiting' : ''}`, draggable: String(!t.done && !t.waiting),
     ondragstart: (e) => { e.dataTransfer.setData('text/x-task', t.id); e.dataTransfer.effectAllowed = 'move'; },
   },
-  h('button', { className: `check p${t.priority}`, 'aria-label': `${t.done ? 'Reopen' : 'Complete'} ${t.title}`, onclick: () => patch(t, { done: !t.done }, t.done ? 'Reopened.' : `Done: ${t.title}`) }),
-  h('button', { className: 'open', onclick: () => openEditor(t.id) }, h('b', {}, t.title), meta.length > 0 && h('span', { className: 'meta' }, meta)));
+  t.waiting ? h('span', { className: 'check' }) : h('button', { className: `check p${t.priority}`, 'aria-label': `${t.done ? 'Reopen' : 'Complete'} ${t.title}`, onclick: () => patch(t, { done: !t.done }, t.done ? 'Reopened.' : `Done: ${t.title}`) }),
+  h('button', { className: 'open', onclick: () => (t.waiting ? toast('Waiting for a connection. Dates will be read from it then.') : openEditor(t.id)) }, h('b', {}, t.title), meta.length > 0 && h('span', { className: 'meta' }, meta)));
 }
 
 // ---- day timeline
@@ -298,7 +362,7 @@ function openEditor(id) {
   const original = JSON.parse(JSON.stringify(state.tasks.find((x) => x.id === id)));
   const save = async () => {
     const changed = Object.fromEntries(Object.entries(values()).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(original[k])));
-    if (Object.keys(changed).length) { const r = await api('PATCH', `/api/tasks/${id}`, changed); await refresh(); return r; }
+    if (Object.keys(changed).length) { const r = await send('PATCH', `/api/tasks/${id}`, changed); if (r) await refresh(); return r; }
   };
   const form = h('form', { onsubmit: async (e) => { e.preventDefault(); try { const r = await save(); box.close(); if (r) toast('Saved.', { undo: r.undo }); } catch (err) { toast(err.message); box.close(); } } },
     field('Task', f.title), field('Notes', f.notes),
@@ -323,7 +387,7 @@ function renderSync() {
   const { connected, state: s, error, lastSync } = state.calendar;
   const b = $('#sync');
   b.className = `quiet${s === 'error' ? ' bad' : ''}`;
-  b.textContent = !connected ? 'Connect Apple Calendar' : s === 'syncing' ? 'Syncing…' : s === 'error' ? 'Sync problem' : `Synced ${lastSync ? ago(lastSync) : ''}`;
+  b.textContent = !connected ? (matchMedia('(max-width: 760px)').matches ? 'Connect calendar' : 'Connect Apple Calendar') : s === 'syncing' ? 'Syncing…' : s === 'error' ? 'Sync problem' : `Synced ${lastSync ? ago(lastSync) : ''}`;
   b.title = error ?? '';
 }
 $('#sync').onclick = async () => {
@@ -351,7 +415,7 @@ function openSettings() {
         h('button', { className: 'danger', onclick: async () => { if (confirm('Disconnect Apple Calendar? Your tasks stay here, and events already in your calendar stay there.')) { await act('POST', '/api/calendar/disconnect', {}); openSettings(); } } }, 'Disconnect')))
       : h('form', { onsubmit: (e) => { e.preventDefault(); busy(connect, 'Connecting…', async () => { await api('POST', '/api/calendar/connect', { username: user.value, password: pass.value, serverUrl: server.value }); await redraw(); toast('Apple Calendar is connected.'); }); } },
         h('div', {}, h('ol', {}, h('li', {}, 'Go to ', h('a', { href: 'https://account.apple.com', target: '_blank', rel: 'noreferrer' }, 'account.apple.com'), ', then Sign-In and Security, then App-Specific Passwords.'), h('li', {}, 'Create one named Daybreak and paste it here.')),
-          h('p', { className: 'note' }, 'It’s kept only on the computer running Daybreak, and you can revoke it at any time.')),
+          h('p', { className: 'note' }, 'It’s stored with your copy of Daybreak and sent only to Apple. You can revoke it at any time.')),
         field('Apple Account email', user), field('App-specific password', pass),
         h('details', {}, h('summary', { className: 'note' }, 'Use another CalDAV server'), field('Server address', server)), h('div', {}, connect)),
     h('form', { onsubmit: (e) => { e.preventDefault(); busy(saveButton, 'Saving…', async () => {
@@ -363,7 +427,29 @@ function openSettings() {
     h('h3', { style: { margin: '10px 0 0' } }, 'Planning'),
     h('div', { className: 'cols' }, field('Day starts', from), field('Day ends', to)), field('Alert on new calendar events', alert),
     h('div', { className: 'foot', style: { justifyContent: 'flex-end' } }, h('button', { type: 'button', onclick: () => box.close() }, 'Close'), saveButton)));
+  if (state.signedIn) box.append(h('button', { className: 'danger', style: { marginTop: '14px', padding: '7px 0' }, onclick: async (e) => {
+    const button = e.currentTarget;
+    if (outbox.length && !confirm(`${outbox.length} change(s) haven't been sent yet and will be lost. Sign out anyway?`)) return;
+    await busy(button, 'Signing out…', async () => { await api('POST', '/api/logout'); localStorage.clear(); location.reload(); });
+  } }, 'Sign out on this device'));
   if (!box.open) box.showModal();
+}
+function openLogin() {
+  const box = $('#login');
+  if (box.open) return;
+  const password = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  const button = h('button', { className: 'primary' }, 'Sign in');
+  const problem = h('p', { style: { color: 'var(--danger)' }, role: 'alert' });
+  box.oncancel = (e) => e.preventDefault();
+  box.replaceChildren(h('h2', {}, 'Sign in to Daybreak'), h('form', { onsubmit: async (e) => {
+    e.preventDefault(); problem.textContent = '';
+    await busy(button, 'Signing in…', async () => {
+      try { await api('POST', '/api/login', { password: password.value }); } catch (err) { problem.textContent = err.message; return; }
+      box.close();
+      await start();
+    });
+  } }, h('input', { type: 'text', autocomplete: 'username', value: 'daybreak', hidden: true }), h('label', {}, 'Password', password), problem, button));
+  box.showModal();
 }
 $('#open-settings').onclick = openSettings;
 
@@ -373,8 +459,9 @@ $('#capture').onsubmit = (e) => {
   const input = $('#capture-text'), text = input.value.trim();
   if (!text) return;
   busy(e.target.querySelector('button'), 'Thinking…', async () => {
-    const r = await api('POST', '/api/capture', { text });
+    const r = await send('POST', '/api/capture', { text });
     if (input.value.trim() === text) input.value = '';
+    if (!r) return toast('Saved. It will be added when you reconnect.');
     await refresh();
     toast(r.reply, r);
   });
@@ -386,14 +473,30 @@ for (const b of document.querySelectorAll('#panes button')) b.onclick = () => { 
 addEventListener('keydown', (e) => {
   if ((e.key === '/' || e.key === 'n') && !e.metaKey && !e.ctrlKey && !e.altKey && !document.querySelector('dialog[open]') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('#capture-text').focus(); }
 });
-const poll = () => { if (!document.hidden) refresh().catch(() => {}); };
+const poll = async () => { if (document.hidden || $('#login').open) return; await flush(); await refresh().catch(() => {}); };
+addEventListener('online', poll);
 setInterval(poll, 5000);
 setInterval(() => { if (state && !dragging && !document.hidden) { renderDay(); renderSync(); } }, MIN);
 document.addEventListener('visibilitychange', poll);
 
-try {
-  await refresh();
-  scrollDay();
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if (state.settings.timezone !== timezone) { await api('POST', '/api/settings', { timezone }); await refresh(); }
-} catch (e) { toast(e.message); }
+// iPhone has no install prompt of its own, so say how.
+const iPhone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if (iPhone && !navigator.standalone && !saved.read('installHint')) {
+  $('#install').hidden = false;
+  $('#install').append(h('p', {}, 'Get the app: tap Share, then “Add to Home Screen”.'), h('button', { className: 'quiet', onclick: () => { saved.write('installHint', 1); $('#install').hidden = true; } }, 'Hide'));
+}
+if (matchMedia('(max-width: 760px)').matches) $('#capture-text').placeholder = 'Add a task, or ask for a change';
+navigator.serviceWorker?.register('sw.js').catch(() => {});
+
+async function start() {
+  try {
+    await flush();
+    await refresh(true);
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (server.settings.timezone !== timezone) { await api('POST', '/api/settings', { timezone }); await refresh(); }
+  } catch (e) { if (!(e instanceof Offline) && e.status !== 401) toast(e.message); }
+  if (state) scrollDay();
+}
+server = saved.read('state'); // show the last known tasks at once, then update
+if (server) { render(); scrollDay(); }
+await start();

@@ -10,7 +10,8 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink);
+html { -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
+body { margin: 0; height: 100dvh; -webkit-tap-highlight-color: transparent; display: flex; flex-direction: column; background: var(--bg); color: var(--ink);
   font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 h1, h2, h3, p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -97,6 +98,10 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 180px minma
 .note { color: var(--muted); font-size: 13px; }
 
 #panes { display: none; }
+#offline, #install { margin: 0 20px 8px; padding: 9px 13px; border-radius: var(--r); background: var(--sunk); font-size: 14px; }
+#install { display: flex; align-items: center; gap: 10px; background: var(--task); } #install p { flex: 1; }
+#login { width: min(380px, calc(100vw - 32px)); } #login::backdrop { background: var(--bg); }
+.task.waiting { opacity: .6; }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); background: var(--ink); color: var(--bg); padding: 11px 16px; border-radius: 12px; display: flex; gap: 14px; align-items: center; z-index: 20; box-shadow: 0 8px 30px #0004; }
 #toast small { display: block; opacity: .8; }
 #toast button { background: none; color: inherit; text-decoration: underline; padding: 2px 4px; }
@@ -123,9 +128,14 @@ ol { padding-left: 20px; margin: 6px 0 12px; } a { color: var(--accent); }
   main { display: flex; flex-direction: column; padding: 0 14px 8px; }
   #tasks, #day { flex: 1; min-height: 0; }
   body[data-pane=tasks] #day, body[data-pane=day] #tasks, body[data-pane=day] #views { display: none; }
-  #panes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px 14px max(8px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
-  #panes button { padding: 11px; background: none; color: var(--muted); }
-  #panes button[aria-pressed=true] { background: var(--surface); color: var(--ink); font-weight: 600; }
+  button, .open { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  #offline, #install { margin: 0 14px 6px; }
+  #panes { display: grid; grid-template-columns: 1fr 1fr; padding: 4px 14px max(4px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface); }
+  #panes button { display: grid; justify-items: center; gap: 1px; padding: 5px; font-size: 12px; background: none; color: var(--muted); }
+  #panes button[aria-pressed=true] { color: var(--accent); font-weight: 600; }
+  #panes svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .task { padding: 13px; } .check { width: 24px; height: 24px; } .done .check::after { left: 7px; top: 3px; }
+  #editor, #settings { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 18px 18px 0 0; max-height: calc(100dvh - 24px - env(safe-area-inset-top)); padding: 20px 18px max(20px, env(safe-area-inset-bottom)); overscroll-behavior: contain; }
   #toast { bottom: 84px; width: max-content; }
   .day-head { padding-left: 12px; flex-wrap: wrap; } .day-head h2 { flex: 1 0 100%; } .day-head .primary { margin-left: auto; }
 }

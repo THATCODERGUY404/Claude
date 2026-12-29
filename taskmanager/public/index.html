@@ -5,10 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#12161d" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Daybreak">
 <title>Daybreak</title>
 <link rel="icon" href="icon.svg">
-<link rel="apple-touch-icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon-touch.png">
 <link rel="manifest" href="app.webmanifest">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -23,6 +24,8 @@
   <button id="sync" class="quiet"></button>
   <button id="open-settings" class="quiet">Settings</button>
 </header>
+<p id="offline" hidden></p>
+<div id="install" hidden></div>
 <main>
   <nav id="views" aria-label="Views"></nav>
   <section id="tasks" aria-label="Tasks"></section>
@@ -40,9 +43,11 @@
   </section>
 </main>
 <div id="panes" role="group" aria-label="Show">
-  <button data-pane="tasks">Tasks</button><button data-pane="day">Calendar</button>
+  <button data-pane="tasks"><svg viewBox="0 0 24 24"><path d="M4 6.5l1.5 1.5L8.5 5M4 16.5l1.5 1.5 3-3M12 7h8M12 17h8"/></svg>Tasks</button>
+  <button data-pane="day"><svg viewBox="0 0 24 24"><path d="M4 7a2 2 0 012-2h12a2 2 0 012 2v11a2 2 0 01-2 2H6a2 2 0 01-2-2zM4 10h16M8 3v4M16 3v4"/></svg>Calendar</button>
 </div>
 <div id="toast" role="status" hidden></div>
+<dialog id="login"></dialog>
 <dialog id="editor"></dialog>
 <dialog id="settings"></dialog>
 <script type="module" src="app.js"></script>

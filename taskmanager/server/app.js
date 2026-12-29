@@ -1,21 +1,34 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { AIUnavailable } from './ai.js';
 import { ICLOUD } from './dav.js';
 import { applyActions, PlanDate, PlanItems, SettingsPatch, steps, TaskPatch } from './fields.js';
 import { quickAdd } from './quickadd.js';
+import { Sessions } from './session.js';
 import { at, busyBlocks, candidates, place, simplePlan } from './schedule.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '../public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
-const digest = (s) => createHash('sha256').update(s).digest();
 
 export function createApp({ store, syncer, ai, password }) {
+  const sessions = password ? new Sessions(store, password) : null;
+  // A phone may lose the connection after a change is made but before the answer arrives, then send it again.
+  // Remembering answers by request id means the change is made once.
+  const answers = new Map();
+  const once = (id, fn) => {
+    if (!id || id.length > 100) return fn();
+    if (!answers.has(id)) {
+      const answer = Promise.resolve().then(fn);
+      answers.set(id, answer);
+      answer.catch(() => answers.delete(id));
+      if (answers.size > 500) answers.delete(answers.keys().next().value);
+    }
+    return answers.get(id);
+  };
   const find = (id) => store.find(id) ?? (() => { throw new HttpError(404, 'That task no longer exists.'); })();
   const view = () => ({
     version: store.version,
@@ -23,6 +36,7 @@ export function createApp({ store, syncer, ai, password }) {
     events: store.data.events,
     settings: store.settings,
     calendar: { ...syncer.status, connected: syncer.connected, account: store.secrets.calendar?.username ?? null },
+    signedIn: !!sessions,
     aiKey: !!(store.secrets.anthropicKey || process.env.ANTHROPIC_API_KEY),
   });
 
@@ -127,10 +141,7 @@ export function createApp({ store, syncer, ai, password }) {
 
   function guard(req) {
     const host = req.headers.host ?? '';
-    if (password) {
-      const given = Buffer.from((req.headers.authorization ?? '').replace(/^Basic /, ''), 'base64').toString().replace(/^[^:]*:/, '');
-      if (!timingSafeEqual(digest(given), digest(password))) throw new HttpError(401, 'Password required.');
-    } else if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)) {
+    if (!sessions && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)) {
       throw new HttpError(403, 'Open Daybreak at http://localhost.'); // blocks DNS-rebinding pages
     }
     if (req.method !== 'GET') {
@@ -155,14 +166,26 @@ export function createApp({ store, syncer, ai, password }) {
     };
     const send = (status, type, body, extra) => { res.writeHead(status, { ...headers, 'content-type': type, ...extra }); res.end(body); };
     try {
-      guard(req);
       const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/healthz') return send(200, 'text/plain', 'ok');
+      guard(req);
+      const secure = req.headers['x-forwarded-proto'] === 'https';
+      if (sessions && req.method === 'POST' && url.pathname === '/api/login') {
+        const verdict = sessions.check((await readBody(req)).password);
+        if (verdict === 'locked') throw new HttpError(429, 'Too many wrong passwords. Try again in 15 minutes.');
+        if (verdict === 'wrong') throw new HttpError(401, 'That password is wrong.');
+        return send(200, 'application/json', '{}', { 'set-cookie': sessions.cookie(secure) });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/logout') {
+        return send(200, 'application/json', '{}', sessions ? { 'set-cookie': sessions.cookie(secure, true) } : {});
+      }
       if (url.pathname.startsWith('/api/')) {
+        if (sessions && !sessions.valid(req.headers.cookie)) throw new HttpError(401, 'Sign in to continue.');
         const [, id, tail = ''] = /^\/api\/tasks\/([\w-]+)(\/\w+)?$/.exec(url.pathname) ?? [];
         const route = routes[`${req.method} ${id ? `/api/tasks/:id${tail}` : url.pathname}`];
         if (!route) throw new HttpError(404, 'Not found.');
         const body = req.method === 'POST' || req.method === 'PATCH' ? await readBody(req) : {};
-        return send(200, 'application/json', JSON.stringify(await route(body, id, url)));
+        return send(200, 'application/json', JSON.stringify(await once(req.headers['x-request-id'], () => route(body, id, url))));
       }
       const file = path.join(PUBLIC, url.pathname === '/' ? 'index.html' : path.normalize(url.pathname));
       if (req.method !== 'GET' || !file.startsWith(PUBLIC + path.sep) || !fs.existsSync(file) || !TYPES[path.extname(file)]) throw new HttpError(404, 'Not found.');
@@ -171,7 +194,7 @@ export function createApp({ store, syncer, ai, password }) {
       const status = e instanceof z.ZodError ? 400 : e.status ?? 500;
       if (status === 500) console.error(e);
       const message = e instanceof z.ZodError ? `Check the value for ${e.issues[0].path.join('.') || 'that field'}: ${e.issues[0].message}` : status === 500 ? 'Something went wrong. See the server log.' : e.message;
-      send(status, 'application/json', JSON.stringify({ error: message }), status === 401 ? { 'www-authenticate': 'Basic realm="Daybreak"' } : {});
+      send(status, 'application/json', JSON.stringify({ error: message }));
     }
   });
 }
